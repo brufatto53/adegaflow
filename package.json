@@ -75,7 +75,10 @@
       "artifactName": "AdegaFlow-Portable.${ext}"
     }
   },
-  "dependencies": {},
+  "dependencies": {
+    "@types/qrcode": "^1.5.6",
+    "qrcode": "^1.5.4"
+  },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
     "@types/node": "^20",

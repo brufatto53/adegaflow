@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useSyncExternalStore } from "react";
 import { Header } from "@/components/layout/header";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -26,8 +26,14 @@ import {
   Check,
   ArrowDownCircle,
   ArrowUpCircle,
+  Camera,
+  Download,
+  Share2,
+  ExternalLink,
 } from "lucide-react";
 import { Product } from "@/types/database";
+import { QRCodeSvg } from "@/components/ui/qr-code";
+import { CameraScannerModal } from "@/components/mobile/camera-scanner-modal";
 
 export default function EstoqueRemotoPage() {
   const {
@@ -54,6 +60,52 @@ export default function EstoqueRemotoPage() {
   // Modal de Compartilhamento / Acesso Mobile
   const [isMobileAccessModalOpen, setIsMobileAccessModalOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  // Scanner de Código de Barras pela Câmera do Smartphone
+  const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false);
+
+  // Informações da Rede Wi-Fi Local (IP real do computador)
+  const [localIp, setLocalIp] = useState<string>("");
+  const [localPort, setLocalPort] = useState<number>(3000);
+
+  // Estado PWA (Instalação no Celular)
+  const isPwaInstalled = useSyncExternalStore(
+    () => () => {},
+    () => typeof window !== "undefined" && window.matchMedia("(display-mode: standalone)").matches,
+    () => false
+  );
+  const [deferredPrompt, setDeferredPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+  const [isPwaModalOpen, setIsPwaModalOpen] = useState(false);
+
+  // Busca o IP da rede local e monitora suporte PWA
+  useEffect(() => {
+    fetch("/api/network-info")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.primaryIp) setLocalIp(data.primaryIp);
+        if (data.port) setLocalPort(data.port);
+      })
+      .catch(() => {});
+
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as unknown as { prompt: () => Promise<void> });
+    };
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+    };
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (deferredPrompt) {
+      await deferredPrompt.prompt();
+      setDeferredPrompt(null);
+    } else {
+      setIsPwaModalOpen(true);
+    }
+  };
 
   // Polling rápido em segundo plano a cada 2.5 segundos para garantir atualização instantânea (< 2s)
   useEffect(() => {
@@ -143,7 +195,14 @@ export default function EstoqueRemotoPage() {
       .slice(0, 20); // Últimas 20 movimentações
   }, [selectedProductForHistory, stockMovements]);
 
-  const accessUrl = typeof window !== "undefined" ? `${window.location.origin}/estoque-remoto` : "";
+  const accessUrl = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    const currentHost = window.location.hostname;
+    if ((currentHost === "localhost" || currentHost === "127.0.0.1") && localIp && localIp !== "127.0.0.1") {
+      return `http://${localIp}:${localPort || window.location.port || 3000}/estoque-remoto`;
+    }
+    return `${window.location.origin}/estoque-remoto`;
+  }, [localIp, localPort]);
 
   const handleCopyUrl = () => {
     if (!accessUrl) return;
@@ -211,6 +270,32 @@ export default function EstoqueRemotoPage() {
             </span>
           </div>
         </div>
+
+        {/* Banner Mobile / PWA App Install */}
+        {!isPwaInstalled && (
+          <div className="p-3.5 rounded-xl border border-amber-500/30 bg-gradient-to-r from-amber-500/15 via-zinc-900 to-zinc-950 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="h-9 w-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
+                <Smartphone className="h-5 w-5 text-amber-400" />
+              </div>
+              <div>
+                <p className="font-bold text-white text-xs sm:text-sm">Aplicativo Móvel — Estoque no Celular</p>
+                <p className="text-zinc-400 text-[11px]">
+                  Instale na tela inicial do smartphone para abrir em tela cheia com 1 toque.
+                </p>
+              </div>
+            </div>
+
+            <Button
+              size="sm"
+              variant="gold"
+              onClick={handleInstallPwa}
+              className="text-xs font-bold shrink-0 shadow-md"
+            >
+              <Download className="h-3.5 w-3.5 mr-1.5" /> Instalar no Celular
+            </Button>
+          </div>
+        )}
 
         {/* Métricas Rápidas (Cards Mobile-First) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -281,14 +366,37 @@ export default function EstoqueRemotoPage() {
 
         {/* Filtros e Busca Rápida */}
         <Card className="p-4 border-zinc-800 bg-zinc-900/50 space-y-3">
-          <div className="relative">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Pesquisar por nome do produto, código de barras EAN, código interno ou marca..."
-              className="pl-10 h-10 text-sm bg-zinc-950 border-zinc-800 focus:border-amber-400"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Pesquisar por nome, código de barras EAN ou marca..."
+                className="pl-10 pr-8 h-10 text-sm bg-zinc-950 border-zinc-800 focus:border-amber-400"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 hover:text-zinc-300"
+                  aria-label="Limpar busca"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <Button
+              type="button"
+              variant="outline-gold"
+              onClick={() => setIsCameraScannerOpen(true)}
+              className="h-10 px-3 font-semibold shrink-0 text-xs shadow-sm"
+              title="Abrir câmera do celular para bipar o código de barras na prateleira"
+            >
+              <Camera className="h-4 w-4 sm:mr-1.5 text-amber-400" />
+              <span className="hidden sm:inline">Bipar com Câmera</span>
+            </Button>
           </div>
 
           {/* Categorias Pills com Scroll Horizontal */}
@@ -573,19 +681,33 @@ export default function EstoqueRemotoPage() {
       </Modal>
 
       {/* ======================================================================== */}
-      {/* MODAL 2: ACESSO NO CELULAR / OUTRO COMPUTADOR NA REDE */}
+      {/* MODAL 2: ACESSO NO CELULAR / QR CODE WI-FI */}
       {/* ======================================================================== */}
       <Modal
         isOpen={isMobileAccessModalOpen}
         onClose={() => setIsMobileAccessModalOpen(false)}
-        title="Acessar Estoque no Celular ou Outro Computador"
-        description="Consulte o catálogo e saldo de mercadorias em tempo real pelo seu smartphone conectado ao Wi-Fi da adega."
+        title="App de Estoque no Celular (Sem Fio)"
+        description="Aponte a câmera do celular para o QR Code abaixo para abrir instantaneamente no Wi-Fi da adega."
         maxWidth="max-w-md"
       >
         <div className="space-y-4 text-xs">
+          {/* QR Code de Alta Resolução */}
+          <div className="flex flex-col items-center justify-center p-4 bg-zinc-950/80 rounded-2xl border border-zinc-800 space-y-3">
+            <QRCodeSvg value={accessUrl} size={180} />
+            <div className="text-center">
+              <span className="text-amber-400 font-bold block text-sm">
+                Escaneie com a Câmera do Celular
+              </span>
+              <span className="text-[11px] text-zinc-400">
+                Abre direto no Chrome / Safari do Android ou iPhone
+              </span>
+            </div>
+          </div>
+
           <div className="p-3.5 rounded-xl border border-zinc-800 bg-zinc-900/60 space-y-2">
-            <span className="text-zinc-400 block font-semibold">
-              Endereço de Acesso Direto:
+            <span className="text-zinc-400 block font-semibold flex items-center justify-between">
+              <span>Link de Acesso Wi-Fi:</span>
+              <span className="text-[10px] text-amber-400 font-mono">Rede Local</span>
             </span>
             <div className="flex items-center gap-2">
               <input
@@ -598,6 +720,7 @@ export default function EstoqueRemotoPage() {
                 variant="outline"
                 onClick={handleCopyUrl}
                 className="shrink-0"
+                title="Copiar Link"
               >
                 {copiedUrl ? (
                   <Check className="h-4 w-4 text-emerald-400" />
@@ -613,17 +736,43 @@ export default function EstoqueRemotoPage() {
             )}
           </div>
 
-          <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/5 text-zinc-300 space-y-2">
-            <p className="font-bold text-amber-300">Como conectar seu celular:</p>
+          {/* Botões de Compartilhamento Rápido */}
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="outline-gold"
+              size="sm"
+              className="text-xs"
+              onClick={() => {
+                const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(
+                  "Acesse o Estoque Remoto do AdegaFlow no Celular: " + accessUrl
+                )}`;
+                window.open(whatsappUrl, "_blank");
+              }}
+            >
+              <Share2 className="h-3.5 w-3.5 mr-1.5 text-emerald-400" /> Enviar WhatsApp
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              className="text-xs"
+              onClick={() => window.open(accessUrl, "_blank")}
+            >
+              <ExternalLink className="h-3.5 w-3.5 mr-1.5" /> Abrir no Navegador
+            </Button>
+          </div>
+
+          <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 text-zinc-300 space-y-1.5">
+            <p className="font-bold text-amber-300">Como funciona o app no celular:</p>
             <ol className="list-decimal list-inside space-y-1 text-[11px] text-zinc-300">
-              <li>Conecte seu celular na mesma rede Wi-Fi deste computador.</li>
-              <li>Abra o navegador do celular (Chrome, Safari, etc.).</li>
-              <li>Digite o endereço acima ou compartilhe o link via WhatsApp.</li>
-              <li>O estoque será sincronizado em tempo real sem precisar de login extra.</li>
+              <li>Mantenha seu celular conectado no mesmo Wi-Fi deste computador.</li>
+              <li>Aponte a câmera para o QR Code acima para abrir.</li>
+              <li>Toque no botão <strong>&quot;Instalar no Celular&quot;</strong> no topo da tela do celular para fixar o ícone na tela inicial.</li>
+              <li>Consulte o estoque, bipe produtos com a câmera e veja movimentações em tempo real.</li>
             </ol>
           </div>
 
-          <div className="flex justify-end pt-2">
+          <div className="flex justify-end pt-1">
             <Button
               variant="secondary"
               size="sm"
@@ -634,6 +783,62 @@ export default function EstoqueRemotoPage() {
           </div>
         </div>
       </Modal>
+
+      {/* ======================================================================== */}
+      {/* MODAL 3: INSTRUÇÕES DE INSTALAÇÃO NO CELULAR (PWA) */}
+      {/* ======================================================================== */}
+      <Modal
+        isOpen={isPwaModalOpen}
+        onClose={() => setIsPwaModalOpen(false)}
+        title="Como Instalar o AdegaFlow no seu Celular"
+        description="Transforme o painel de estoque remoto em um aplicativo de tela cheia com ícone próprio na sua tela inicial."
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl border border-zinc-800 bg-zinc-900/60 space-y-2">
+            <p className="font-bold text-amber-300 flex items-center gap-1.5">
+              <Smartphone className="h-4 w-4" /> No Android (Google Chrome):
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-zinc-300">
+              <li>Toque no menu de três pontos (⋮) no canto superior direito do navegador.</li>
+              <li>Selecione <strong>&quot;Instalar aplicativo&quot;</strong> ou <strong>&quot;Adicionar à tela inicial&quot;</strong>.</li>
+              <li>Confirme a instalação: o ícone dourado do AdegaFlow aparecerá junto com seus outros aplicativos!</li>
+            </ol>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-zinc-800 bg-zinc-900/60 space-y-2">
+            <p className="font-bold text-amber-300 flex items-center gap-1.5">
+              <Smartphone className="h-4 w-4" /> No iPhone (Apple Safari):
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-zinc-300">
+              <li>Toque no botão de <strong>Compartilhar</strong> (quadrado com seta apontando para cima).</li>
+              <li>Role a lista para baixo e toque em <strong>&quot;Adicionar à Tela de Início&quot;</strong> (+).</li>
+              <li>Toque em <strong>&quot;Adicionar&quot;</strong> no canto superior direito. Pronto!</li>
+            </ol>
+          </div>
+
+          <div className="flex justify-end pt-1">
+            <Button
+              variant="gold"
+              size="sm"
+              onClick={() => setIsPwaModalOpen(false)}
+            >
+              Entendi
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ======================================================================== */}
+      {/* MODAL 4: LEITURA DE CÓDIGO DE BARRAS PELA CÂMERA DO CELULAR */}
+      {/* ======================================================================== */}
+      <CameraScannerModal
+        isOpen={isCameraScannerOpen}
+        onClose={() => setIsCameraScannerOpen(false)}
+        onDetected={(code) => {
+          setSearch(code);
+        }}
+      />
     </>
   );
 }

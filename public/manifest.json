@@ -1,0 +1,24 @@
+{
+  "name": "AdegaFlow — Estoque Remoto",
+  "short_name": "EstoqueFlow",
+  "description": "Painel mobile em tempo real para consulta de estoque, preços e movimentações do AdegaFlow",
+  "start_url": "/estoque-remoto",
+  "display": "standalone",
+  "background_color": "#0a0c0f",
+  "theme_color": "#f59e0b",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
