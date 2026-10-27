@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Iniciando AdegaFlow</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      background-color: #07080a;
+      color: #f4f4f5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 16px;
+      overflow: hidden;
+      position: relative;
+    }
+    .glow {
+      position: absolute;
+      width: 250px;
+      height: 250px;
+      background: radial-gradient(circle, rgba(245, 158, 11, 0.15) 0%, rgba(0,0,0,0) 70%);
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .icon-box {
+      width: 64px;
+      height: 64px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #fbbf24, #d97706);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 25px rgba(245, 158, 11, 0.3);
+      margin-bottom: 16px;
+      position: relative;
+      z-index: 1;
+    }
+    .icon-box svg {
+      width: 34px;
+      height: 34px;
+      stroke: #0c0e12;
+      stroke-width: 2.2;
+      fill: none;
+    }
+    .title {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      color: #ffffff;
+      margin-bottom: 4px;
+      position: relative;
+      z-index: 1;
+    }
+    .title span {
+      color: #fbbf24;
+    }
+    .subtitle {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 2.5px;
+      color: #a1a1aa;
+      margin-bottom: 24px;
+      font-weight: 600;
+      position: relative;
+      z-index: 1;
+    }
+    .progress-bar-container {
+      width: 220px;
+      height: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+      margin-bottom: 14px;
+      z-index: 1;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 35%;
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+      border-radius: 999px;
+      animation: indeterminate 1.4s infinite ease-in-out;
+      box-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+    }
+    .status-text {
+      font-size: 11px;
+      color: #71717a;
+      font-weight: 500;
+      position: relative;
+      z-index: 1;
+    }
+    @keyframes indeterminate {
+      0% {
+        transform: translateX(-100%);
+      }
+      50% {
+        transform: translateX(100%);
+      }
+      100% {
+        transform: translateX(300%);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="glow"></div>
+  <div class="icon-box">
+    <svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 22h8" />
+      <path d="M12 15v7" />
+      <path d="M12 15a5 5 0 0 0 5-5c0-2-.5-4-2-8H9c-1.5 4-2 6-2 8a5 5 0 0 0 5 5Z" />
+    </svg>
+  </div>
+  <div class="title">ADEGA<span>FLOW</span></div>
+  <div class="subtitle">Gestão & Ponto de Venda</div>
+  <div class="progress-bar-container">
+    <div class="progress-bar"></div>
+  </div>
+  <div class="status-text" id="status">Iniciando sistema e banco de dados...</div>
+</body>
+</html>

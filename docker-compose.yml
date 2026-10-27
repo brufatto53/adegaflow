@@ -1,0 +1,48 @@
+version: "3.9"
+
+services:
+  adegaflow-mongo:
+    image: mongo:7
+    container_name: adegaflow-mongo
+    restart: always
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - adegaflow-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  adegaflow-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: adegaflow-app
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      - MONGODB_URI=${MONGODB_URI:-mongodb://adegaflow-mongo:27017/adegaflow}
+      - MONGODB_DB_NAME=${MONGODB_DB_NAME:-adegaflow}
+      - ASAAS_ENVIRONMENT=${ASAAS_ENVIRONMENT:-sandbox}
+      - ASAAS_API_URL=${ASAAS_API_URL:-https://api-sandbox.asaas.com/v3}
+      - ASAAS_API_KEY=${ASAAS_API_KEY}
+      - ASAAS_WEBHOOK_SECRET=${ASAAS_WEBHOOK_SECRET}
+    depends_on:
+      adegaflow-mongo:
+        condition: service_healthy
+    networks:
+      - adegaflow-net
+
+volumes:
+  mongodb_data:
+
+networks:
+  adegaflow-net:
+    driver: bridge

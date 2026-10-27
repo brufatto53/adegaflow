@@ -1,0 +1,12 @@
+{
+  "action": "sync_sale",
+  "organizationId": "org-e2e-a-1793060988697",
+  "external_sale_id": "EXT-AGENT-1793060988697",
+  "payment_method": "DEBIT_CARD",
+  "items": [
+    {
+      "barcode": "7896045506040",
+      "quantity": 1
+    }
+  ]
+}
