@@ -23,7 +23,11 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const organizationId = searchParams.get("organizationId") || searchParams.get("orgId");
+    const organizationId =
+      searchParams.get("organizationId") ||
+      searchParams.get("orgId") ||
+      searchParams.get("tenant_id") ||
+      searchParams.get("tenantId");
     const slug = searchParams.get("slug");
 
     if (organizationId !== null && !isSafeIdentifier(organizationId)) {
@@ -141,6 +145,9 @@ export async function GET(req: NextRequest) {
       configured: true,
       serverTimestamp: new Date().toISOString(),
       data: tenantData,
+      products: tenantData.products,
+      categories: tenantData.categories,
+      stock_movements: tenantData.stockMovements,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Erro ao consultar MongoDB";

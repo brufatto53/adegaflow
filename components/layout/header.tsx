@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,6 +14,7 @@ import {
   Wallet,
   Check,
   Monitor,
+  Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTenant } from "@/components/tenant/tenant-provider";
@@ -40,14 +41,12 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
   } = useTenant();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isDesktopModalOpen, setIsDesktopModalOpen] = useState(false);
-  const [isDesktopApp, setIsDesktopApp] = useState(false);
+  const isDesktopApp = useSyncExternalStore(
+    () => () => {},
+    () => typeof window !== "undefined" && Boolean((window as unknown as { adegaFlowDesktop?: unknown }).adegaFlowDesktop),
+    () => false
+  );
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (typeof window !== "undefined" && Boolean((window as unknown as { adegaFlowDesktop?: unknown }).adegaFlowDesktop)) {
-      setIsDesktopApp(true);
-    }
-  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -124,6 +123,16 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
           <Button size="sm" variant="gold" className="font-bold">
             <ShoppingCart className="h-3.5 w-3.5" /> Abrir PDV
           </Button>
+        </Link>
+
+        {/* Atalho Estoque Remoto */}
+        <Link
+          href="/estoque-remoto"
+          className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-900/70 hover:border-amber-500/30 text-zinc-300 text-xs transition-colors"
+          title="Consultar estoque em tempo real pelo celular ou terminal"
+        >
+          <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+          <span>Estoque Remoto</span>
         </Link>
 
         {/* Sincronização em Tempo Real Badge */}

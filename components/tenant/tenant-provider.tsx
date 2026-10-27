@@ -23,6 +23,9 @@ import {
   ExpenseStatus,
   AuditLog,
   PosSyncLog,
+  BatchDuplicateMode,
+  BatchProductInput,
+  BatchImportResult,
 } from "@/types/database";
 import { tenantStore, TenantData } from "@/services/tenant-store";
 
@@ -94,6 +97,10 @@ interface TenantContextType {
   ) => Product;
   toggleProductStatus: (id: string) => Product;
   findProductByBarcodeOrCode: (codeInput: string) => Product | null;
+  batchAddProducts: (
+    productsInput: BatchProductInput[],
+    duplicateMode?: BatchDuplicateMode
+  ) => BatchImportResult;
   // Estoque
   recordStockMovement: (params: {
     product_id: string;
@@ -108,7 +115,18 @@ interface TenantContextType {
   // PDV e Vendas
   createSale: (params: {
     idempotency_key: string;
-    items: Array<{ product_id: string; quantity: number }>;
+    items: Array<{
+      product_id?: string;
+      quantity: number;
+      product_name?: string;
+      unit_price?: number;
+      unit_cost?: number;
+      stock_managed?: boolean;
+      is_custom_item?: boolean;
+      internal_code?: string;
+      category_name?: string;
+      unit?: string;
+    }>;
     discount_type?: "FIXED" | "PERCENT" | "NONE";
     discount_value?: number;
     payment_method: PaymentMethod;
@@ -116,6 +134,8 @@ interface TenantContextType {
     cash_received?: number;
     customer_name?: string;
     notes?: string;
+    is_quick_sale?: boolean;
+    origin?: "PDV_WEB" | "POS_EXTERNAL" | "QUICK_SALE";
   }) => Sale;
   cancelSale: (saleId: string, reason: string) => Sale;
   // Fluxo de Caixa (Sessões)
@@ -438,6 +458,16 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     return tenantStore.findProductByBarcodeOrCode(currentOrg.id, codeInput);
   };
 
+  const batchAddProducts = (
+    productsInput: BatchProductInput[],
+    duplicateMode: BatchDuplicateMode = "IGNORE"
+  ) => {
+    if (!currentOrg) throw new Error("Nenhum estabelecimento ativo.");
+    const result = tenantStore.batchAddProducts(currentOrg.id, productsInput, duplicateMode, currentUser);
+    syncStateFromStore(currentOrg.id);
+    return result;
+  };
+
   // Estoque
   const recordStockMovement = (params: {
     product_id: string;
@@ -458,7 +488,18 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
   // Vendas PDV
   const createSale = (params: {
     idempotency_key: string;
-    items: Array<{ product_id: string; quantity: number }>;
+    items: Array<{
+      product_id?: string;
+      quantity: number;
+      product_name?: string;
+      unit_price?: number;
+      unit_cost?: number;
+      stock_managed?: boolean;
+      is_custom_item?: boolean;
+      internal_code?: string;
+      category_name?: string;
+      unit?: string;
+    }>;
     discount_type?: "FIXED" | "PERCENT" | "NONE";
     discount_value?: number;
     payment_method: PaymentMethod;
@@ -466,6 +507,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     cash_received?: number;
     customer_name?: string;
     notes?: string;
+    is_quick_sale?: boolean;
+    origin?: "PDV_WEB" | "POS_EXTERNAL" | "QUICK_SALE";
   }) => {
     if (!currentOrg) throw new Error("Nenhum estabelecimento ativo.");
     const sale = tenantStore.createSale(currentOrg.id, params, currentUser);
@@ -623,6 +666,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         updateSupplier,
         deleteSupplier,
         addProduct,
+        batchAddProducts,
         updateProduct,
         toggleProductStatus,
         findProductByBarcodeOrCode,

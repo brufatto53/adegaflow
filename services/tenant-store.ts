@@ -26,6 +26,9 @@ import {
   AuditLog,
   AuditActionType,
   PosSyncLog,
+  BatchDuplicateMode,
+  BatchProductInput,
+  BatchImportResult,
 } from "@/types/database";
 import {
   toCents,
@@ -48,6 +51,7 @@ export const RESERVED_SLUGS = new Set([
   "pdv",
   "produtos",
   "estoque",
+  "estoque-remoto",
   "movimentacoes",
   "vendas",
   "financeiro",
@@ -744,6 +748,215 @@ class TenantStoreService {
     return product;
   }
 
+  batchAddProducts(
+    orgId: string,
+    productsInput: BatchProductInput[],
+    duplicateMode: BatchDuplicateMode = "IGNORE",
+    actor?: AuthUser | null
+  ): BatchImportResult {
+    const tenant = this.getTenantData(orgId);
+    if (!tenant) throw new Error("Estabelecimento não encontrado.");
+    this.assertWriteAccess(orgId);
+
+    const user = this.resolveActor(tenant, actor);
+    const now = new Date().toISOString();
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let ignoredCount = 0;
+    const errors: Array<{ line: number; message: string; data?: Partial<BatchProductInput> }> = [];
+    const createdIds: string[] = [];
+
+    let seqOffset = tenant.products.length;
+
+    for (let idx = 0; idx < productsInput.length; idx++) {
+      const item = productsInput[idx];
+      const lineNum = idx + 1;
+
+      const name = sanitizeInput(item.name);
+      if (!name || name.length < 2) {
+        errors.push({ line: lineNum, message: "Nome do produto é obrigatório (mínimo 2 caracteres).", data: item });
+        continue;
+      }
+
+      const salePrice = roundCurrency(Number(item.sale_price));
+      if (!Number.isFinite(salePrice) || salePrice <= 0) {
+        errors.push({ line: lineNum, message: `Preço de venda inválido para "${name}". Deve ser maior que zero.`, data: item });
+        continue;
+      }
+
+      const costPrice = roundCurrency(Math.max(0, Number(item.cost_price) || 0));
+      const initialStock = Math.max(0, Math.floor(Number(item.stock_quantity) || 0));
+      const minStock = Math.max(0, Math.floor(Number(item.min_stock) || tenant.organization.default_min_stock || 5));
+      const brand = sanitizeInput(item.brand) || "Geral";
+      const unit = (item.unit as ProductUnit) || "UN";
+      const barcode = sanitizeInput(item.barcode) || null;
+      let internalCode = sanitizeInput(item.internal_code)?.toUpperCase() || null;
+
+      // Categoria
+      const rawCatName = sanitizeInput(item.category_name) || "Bebidas";
+      let category = tenant.categories.find(
+        (c) => c.name.toLowerCase() === rawCatName.toLowerCase()
+      );
+      if (!category) {
+        category = {
+          id: `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          organization_id: orgId,
+          name: rawCatName,
+          description: "Categoria criada na importação em massa",
+          color: "#d97706",
+          active: true,
+          created_at: now,
+          updated_at: now,
+        };
+        tenant.categories.push(category);
+      }
+
+      // Verifica duplicidade
+      const dupBarcode = barcode
+        ? tenant.products.find((p) => p.barcode && p.barcode.trim() === barcode.trim())
+        : null;
+      const dupCode = internalCode
+        ? tenant.products.find((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())
+        : null;
+
+      const existingDup = dupBarcode || dupCode;
+
+      if (existingDup) {
+        if (duplicateMode === "IGNORE") {
+          ignoredCount++;
+          continue;
+        }
+
+        if (duplicateMode === "UPDATE") {
+          const pIdx = tenant.products.findIndex((p) => p.id === existingDup.id);
+          const currentProd = tenant.products[pIdx];
+
+          if (item.stock_quantity !== undefined && Number(item.stock_quantity) >= 0) {
+            const newStk = Math.floor(Number(item.stock_quantity));
+            if (newStk > currentProd.stock_quantity) {
+              const diff = newStk - currentProd.stock_quantity;
+              const mov: StockMovement = {
+                id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+                organization_id: orgId,
+                product_id: currentProd.id,
+                product_name: name,
+                product_code: currentProd.internal_code,
+                category_name: category.name,
+                type: "ENTRY",
+                quantity: diff,
+                previous_stock: currentProd.stock_quantity,
+                new_stock: newStk,
+                unit_cost: costPrice,
+                total_cost: roundCurrency(costPrice * diff),
+                reason: "Ajuste/Carga de estoque via importação em massa (Atualização)",
+                user_id: user.id,
+                user_name: user.name,
+                created_at: now,
+              };
+              tenant.stockMovements = [mov, ...tenant.stockMovements];
+            }
+            currentProd.stock_quantity = newStk;
+          }
+
+          currentProd.name = name;
+          currentProd.brand = brand;
+          currentProd.unit = unit;
+          currentProd.cost_price = costPrice > 0 ? costPrice : currentProd.cost_price;
+          currentProd.sale_price = salePrice;
+          currentProd.estimated_margin_percent = calculateGrossMarginPercent(
+            currentProd.cost_price,
+            salePrice
+          );
+          currentProd.min_stock = minStock;
+          currentProd.category_id = category.id;
+          currentProd.category_name = category.name;
+          currentProd.updated_at = now;
+
+          updatedCount++;
+          continue;
+        }
+
+        if (duplicateMode === "CREATE_NEW_CODE") {
+          seqOffset++;
+          internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+          while (tenant.products.some((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())) {
+            seqOffset++;
+            internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+          }
+        }
+      }
+
+      if (!internalCode) {
+        seqOffset++;
+        internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+        while (tenant.products.some((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())) {
+          seqOffset++;
+          internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+        }
+      }
+
+      const newProd: Product = {
+        id: `prd-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+        organization_id: orgId,
+        name,
+        internal_code: internalCode,
+        barcode: dupBarcode ? null : barcode,
+        category_id: category.id,
+        category_name: category.name,
+        brand,
+        unit,
+        cost_price: costPrice,
+        sale_price: salePrice,
+        estimated_margin_percent: calculateGrossMarginPercent(costPrice, salePrice),
+        stock_quantity: initialStock,
+        min_stock: minStock,
+        supplier_id: null,
+        supplier_name: sanitizeInput(item.supplier_name) || null,
+        active: true,
+        created_at: now,
+        updated_at: now,
+      };
+
+      tenant.products.push(newProd);
+      createdIds.push(newProd.id);
+      createdCount++;
+
+      if (initialStock > 0) {
+        const movement: StockMovement = {
+          id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+          organization_id: orgId,
+          product_id: newProd.id,
+          product_name: newProd.name,
+          product_code: newProd.internal_code,
+          category_name: newProd.category_name,
+          type: "ENTRY",
+          quantity: initialStock,
+          previous_stock: 0,
+          new_stock: initialStock,
+          unit_cost: costPrice,
+          total_cost: roundCurrency(costPrice * initialStock),
+          reason: "Saldo inicial via cadastro em massa",
+          user_id: user.id,
+          user_name: user.name,
+          created_at: now,
+        };
+        tenant.stockMovements = [movement, ...tenant.stockMovements];
+      }
+    }
+
+    this.saveTenantData(orgId, tenant);
+
+    return {
+      total_processed: productsInput.length,
+      created_count: createdCount,
+      updated_count: updatedCount,
+      ignored_count: ignoredCount,
+      errors,
+      created_ids: createdIds,
+    };
+  }
+
   updateProduct(
     orgId: string,
     productId: string,
@@ -1327,7 +1540,18 @@ class TenantStoreService {
     orgId: string,
     params: {
       idempotency_key: string;
-      items: Array<{ product_id: string; quantity: number }>;
+      items: Array<{
+        product_id?: string;
+        quantity: number;
+        product_name?: string;
+        unit_price?: number;
+        unit_cost?: number;
+        stock_managed?: boolean;
+        is_custom_item?: boolean;
+        internal_code?: string;
+        category_name?: string;
+        unit?: string;
+      }>;
       discount_type?: "FIXED" | "PERCENT" | "NONE";
       discount_value?: number;
       payment_method: PaymentMethod;
@@ -1335,6 +1559,8 @@ class TenantStoreService {
       cash_received?: number;
       customer_name?: string;
       notes?: string;
+      is_quick_sale?: boolean;
+      origin?: "PDV_WEB" | "POS_EXTERNAL" | "QUICK_SALE";
     },
     actor?: AuthUser | null
   ): Sale {
@@ -1358,15 +1584,51 @@ class TenantStoreService {
     }
 
     const user = this.resolveActor(tenant, actor);
+    const isQuickSale = params.is_quick_sale === true || params.origin === "QUICK_SALE";
 
-    // 2. Agrupa itens caso o mesmo produto apareça mais de uma vez e valida estoque e preços reais no servidor/store
+    // 2. Separa itens com controle de estoque de itens avulsos da venda rápida
     const aggregatedMap = new Map<string, number>();
-    for (const item of params.items) {
+    const customItems: SaleItem[] = [];
+
+    for (let i = 0; i < params.items.length; i++) {
+      const item = params.items[i];
       const qty = Math.floor(Number(item.quantity));
       if (!Number.isFinite(qty) || qty <= 0) {
         throw new Error("A quantidade de cada item vendido deve ser maior que zero.");
       }
-      aggregatedMap.set(item.product_id, (aggregatedMap.get(item.product_id) || 0) + qty);
+
+      const isItemStockManaged =
+        !isQuickSale &&
+        item.stock_managed !== false &&
+        !item.is_custom_item &&
+        item.product_id;
+
+      if (isItemStockManaged) {
+        aggregatedMap.set(item.product_id!, (aggregatedMap.get(item.product_id!) || 0) + qty);
+      } else {
+        const itemName = sanitizeInput(item.product_name) || "Item Avulso";
+        const unitPrice = roundCurrency(Number(item.unit_price) || 0);
+        if (unitPrice <= 0) {
+          throw new Error(`Preço de venda inválido para o item avulso "${itemName}". Deve ser maior que zero.`);
+        }
+        const unitCost = roundCurrency(Math.max(0, Number(item.unit_cost) || 0));
+        const itemSubCents = toCents(unitPrice) * qty;
+
+        customItems.push({
+          product_id: item.product_id || `quick-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+          product_name: itemName,
+          internal_code: sanitizeInput(item.internal_code) || "AVULSO",
+          barcode: null,
+          category_name: sanitizeInput(item.category_name) || "Avulso / Rápido",
+          unit: sanitizeInput(item.unit) || "UN",
+          quantity: qty,
+          unit_cost: unitCost,
+          unit_price: unitPrice,
+          subtotal: fromCents(itemSubCents),
+          stock_managed: false,
+          is_custom_item: true,
+        });
+      }
     }
 
     const saleItems: SaleItem[] = [];
@@ -1410,7 +1672,20 @@ class TenantStoreService {
         unit_cost: product.cost_price,
         unit_price: product.sale_price,
         subtotal: fromCents(itemSubtotalCents),
+        stock_managed: true,
+        is_custom_item: false,
       });
+    }
+
+    for (const cItem of customItems) {
+      const itemSubtotalCents = toCents(cItem.unit_price) * cItem.quantity;
+      const itemCostCents = toCents(cItem.unit_cost) * cItem.quantity;
+
+      subtotalCents += itemSubtotalCents;
+      totalCostCents += itemCostCents;
+      totalItemsCount += cItem.quantity;
+
+      saleItems.push(cItem);
     }
 
     // 3. Cálculo e validação de descontos e permissões
@@ -1552,45 +1827,48 @@ class TenantStoreService {
       }
     }
 
-    // 5. Atualiza estoque de cada produto e cria registros auditáveis de movimentação (SALE)
+    // 5. Atualiza estoque de cada produto APENAS para itens com controle de estoque
     const now = new Date().toISOString();
     const saleSeq = tenant.sales.length + 1;
     const dateCompact = getLocalDateString(new Date()).replace(/-/g, "");
     const saleNumber = `VD-${dateCompact}-${String(saleSeq).padStart(4, "0")}`;
     const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
-    for (const item of saleItems) {
+    const stockItemsToDeduct = saleItems.filter((it) => it.stock_managed !== false);
+    for (const item of stockItemsToDeduct) {
       const pIdx = tenant.products.findIndex((p) => p.id === item.product_id);
-      const prod = tenant.products[pIdx];
-      const prevStock = prod.stock_quantity;
-      const newStock = prevStock - item.quantity;
+      if (pIdx !== -1) {
+        const prod = tenant.products[pIdx];
+        const prevStock = prod.stock_quantity;
+        const newStock = prevStock - item.quantity;
 
-      tenant.products[pIdx] = {
-        ...prod,
-        stock_quantity: newStock,
-        updated_at: now,
-      };
+        tenant.products[pIdx] = {
+          ...prod,
+          stock_quantity: newStock,
+          updated_at: now,
+        };
 
-      const mov: StockMovement = {
-        id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        organization_id: orgId,
-        product_id: prod.id,
-        product_name: prod.name,
-        product_code: prod.internal_code,
-        category_name: prod.category_name,
-        type: "SALE",
-        quantity: item.quantity,
-        previous_stock: prevStock,
-        new_stock: newStock,
-        unit_cost: item.unit_cost,
-        total_cost: roundCurrency(item.unit_cost * item.quantity),
-        sale_id: saleId,
-        reason: `Baixa automática pela venda PDV ${saleNumber}`,
-        user_id: user.id,
-        user_name: user.name,
-        created_at: now,
-      };
-      tenant.stockMovements = [mov, ...tenant.stockMovements];
+        const mov: StockMovement = {
+          id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          organization_id: orgId,
+          product_id: prod.id,
+          product_name: prod.name,
+          product_code: prod.internal_code,
+          category_name: prod.category_name,
+          type: "SALE",
+          quantity: item.quantity,
+          previous_stock: prevStock,
+          new_stock: newStock,
+          unit_cost: item.unit_cost,
+          total_cost: roundCurrency(item.unit_cost * item.quantity),
+          sale_id: saleId,
+          reason: `Baixa automática pela venda PDV ${saleNumber}`,
+          user_id: user.id,
+          user_name: user.name,
+          created_at: now,
+        };
+        tenant.stockMovements = [mov, ...tenant.stockMovements];
+      }
     }
 
     // 6. Atualiza a sessão de caixa aberta (separando Dinheiro na gaveta de PIX/Débito/Crédito)
@@ -1642,6 +1920,8 @@ class TenantStoreService {
       sale_number: saleNumber,
       idempotency_key: idempotencyKey,
       organization_id: orgId,
+      origin: isQuickSale ? "QUICK_SALE" : (params.origin || "PDV_WEB"),
+      is_quick_sale: isQuickSale,
       cash_session_id: linkedCashSessionId,
       items: saleItems,
       total_items_count: totalItemsCount,
@@ -1719,40 +1999,47 @@ class TenantStoreService {
 
     const now = new Date().toISOString();
 
-    // 1. Estorna o estoque de todos os itens vendidos e registra movimentações CANCELLATION_RETURN
-    for (const item of sale.items) {
-      const pIdx = tenant.products.findIndex((p) => p.id === item.product_id);
-      if (pIdx !== -1) {
-        const prod = tenant.products[pIdx];
-        const prevStock = prod.stock_quantity;
-        const newStock = prevStock + item.quantity;
+    // 1. Estorna o estoque de todos os itens vendidos (EXCETO se for Venda Rápida ou item com stock_managed: false)
+    const isSaleQuick = sale.is_quick_sale || sale.origin === "QUICK_SALE";
 
-        tenant.products[pIdx] = {
-          ...prod,
-          stock_quantity: newStock,
-          updated_at: now,
-        };
+    if (!isSaleQuick) {
+      for (const item of sale.items) {
+        if (item.stock_managed === false) {
+          continue; // Pula itens sem controle de estoque
+        }
+        const pIdx = tenant.products.findIndex((p) => p.id === item.product_id);
+        if (pIdx !== -1) {
+          const prod = tenant.products[pIdx];
+          const prevStock = prod.stock_quantity;
+          const newStock = prevStock + item.quantity;
 
-        const returnMov: StockMovement = {
-          id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          organization_id: orgId,
-          product_id: prod.id,
-          product_name: prod.name,
-          product_code: prod.internal_code,
-          category_name: prod.category_name,
-          type: "CANCELLATION_RETURN",
-          quantity: item.quantity,
-          previous_stock: prevStock,
-          new_stock: newStock,
-          unit_cost: item.unit_cost,
-          total_cost: roundCurrency(item.unit_cost * item.quantity),
-          sale_id: sale.id,
-          reason: `Estorno automático por cancelamento da venda ${sale.sale_number}: ${cleanReason}`,
-          user_id: user.id,
-          user_name: user.name,
-          created_at: now,
-        };
-        tenant.stockMovements = [returnMov, ...tenant.stockMovements];
+          tenant.products[pIdx] = {
+            ...prod,
+            stock_quantity: newStock,
+            updated_at: now,
+          };
+
+          const returnMov: StockMovement = {
+            id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            organization_id: orgId,
+            product_id: prod.id,
+            product_name: prod.name,
+            product_code: prod.internal_code,
+            category_name: prod.category_name,
+            type: "CANCELLATION_RETURN",
+            quantity: item.quantity,
+            previous_stock: prevStock,
+            new_stock: newStock,
+            unit_cost: item.unit_cost,
+            total_cost: roundCurrency(item.unit_cost * item.quantity),
+            sale_id: sale.id,
+            reason: `Estorno automático por cancelamento da venda ${sale.sale_number}: ${cleanReason}`,
+            user_id: user.id,
+            user_name: user.name,
+            created_at: now,
+          };
+          tenant.stockMovements = [returnMov, ...tenant.stockMovements];
+        }
       }
     }
 

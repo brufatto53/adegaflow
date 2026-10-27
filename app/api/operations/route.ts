@@ -16,6 +16,7 @@ import {
 } from "@/lib/utils";
 import {
   getDefaultPermissionsForRole,
+  ProductCategory,
   Product,
   StockMovement,
   Sale,
@@ -31,6 +32,9 @@ import {
   ProductUnit,
   LossSubtype,
   ExpensePaymentMethod,
+  BatchDuplicateMode,
+  BatchProductInput,
+  BatchImportResult,
 } from "@/types/database";
 
 /**
@@ -63,8 +67,10 @@ export async function POST(req: NextRequest) {
     const rawBody = await req.json();
     const body = sanitizeMongoPayload(rawBody) as Record<string, unknown>;
     const action = typeof body.action === "string" ? body.action.trim() : "";
-    const organizationId = typeof body.organizationId === "string" ? body.organizationId.trim() : "";
-    const actorUserId = typeof body.userId === "string" ? body.userId.trim() : "";
+    const rawOrgId = body.organizationId || body.organization_id || body.tenant_id || body.tenantId;
+    const organizationId = typeof rawOrgId === "string" ? rawOrgId.trim() : "";
+    const rawUserId = body.userId || body.user_id || body.actorUserId;
+    const actorUserId = typeof rawUserId === "string" ? rawUserId.trim() : "";
 
     if (!isSafeIdentifier(organizationId)) {
       return NextResponse.json(
@@ -122,6 +128,11 @@ export async function POST(req: NextRequest) {
     };
 
     const nowIso = new Date().toISOString();
+
+    const opData: Record<string, unknown> =
+      typeof body.payload === "object" && body.payload !== null
+        ? { ...body, ...(body.payload as Record<string, unknown>) }
+        : body;
 
     // ========================================================================
     // 1. CADASTRO E EDIÇÃO DE PRODUTOS (create_product / update_product)
@@ -237,6 +248,248 @@ export async function POST(req: NextRequest) {
       }
 
       return NextResponse.json({ success: true, product });
+    }
+
+    // ========================================================================
+    // 1.1. CADASTRO DE PRODUTOS EM MASSA (batch_create_products)
+    // ========================================================================
+    if (action === "batch_create_products") {
+      const rawProducts = Array.isArray(opData.products) ? opData.products : [];
+      const rawDupMode = opData.duplicate_mode;
+      const duplicateMode: BatchDuplicateMode =
+        rawDupMode === "UPDATE" || rawDupMode === "CREATE_NEW_CODE"
+          ? rawDupMode
+          : "IGNORE";
+
+      if (rawProducts.length === 0) {
+        return NextResponse.json(
+          { success: false, error: "Nenhum produto enviado para cadastro em lote." },
+          { status: 400 }
+        );
+      }
+
+      // Carrega categorias e produtos existentes do tenant
+      const existingCategories: ProductCategory[] =
+        (await categories.find({ organization_id: organizationId }).toArray()) as unknown as ProductCategory[];
+      const existingProducts: Product[] =
+        (await products.find({ organization_id: organizationId }).toArray()) as unknown as Product[];
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let ignoredCount = 0;
+      const errors: Array<{ line: number; message: string; data?: Partial<BatchProductInput> }> = [];
+      const createdIds: string[] = [];
+      const newStockMovements: StockMovement[] = [];
+
+      let seqOffset = existingProducts.length;
+
+      for (let idx = 0; idx < rawProducts.length; idx++) {
+        const item = rawProducts[idx] as Partial<BatchProductInput>;
+        const lineNum = idx + 1;
+
+        const name = sanitizeInput(item.name as string);
+        if (!name || name.length < 2) {
+          errors.push({ line: lineNum, message: "Nome do produto é obrigatório (mínimo 2 caracteres).", data: item });
+          continue;
+        }
+
+        const salePrice = roundCurrency(Number(item.sale_price));
+        if (!Number.isFinite(salePrice) || salePrice <= 0) {
+          errors.push({ line: lineNum, message: `Preço de venda inválido para "${name}". Deve ser maior que zero.`, data: item });
+          continue;
+        }
+
+        const costPrice = roundCurrency(Math.max(0, Number(item.cost_price) || 0));
+        const initialStock = Math.max(0, Math.floor(Number(item.stock_quantity) || 0));
+        const minStock = Math.max(0, Math.floor(Number(item.min_stock) || org.default_min_stock || 5));
+        const brand = sanitizeInput(item.brand as string) || "Geral";
+        const unit = (item.unit as ProductUnit) || "UN";
+        const barcode = sanitizeInput(item.barcode as string) || null;
+        let internalCode = sanitizeInput(item.internal_code as string)?.toUpperCase() || null;
+
+        // Resolve ou cria categoria
+        const rawCatName = sanitizeInput(item.category_name as string) || "Bebidas";
+        let category = existingCategories.find(
+          (c) => c.name.toLowerCase() === rawCatName.toLowerCase()
+        );
+        if (!category) {
+          const newCat: ProductCategory = {
+            id: `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            organization_id: organizationId,
+            name: rawCatName,
+            description: `Categoria criada na importação em massa`,
+            color: "#d97706",
+            active: true,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          await categories.insertOne(newCat);
+          existingCategories.push(newCat);
+          category = newCat;
+        }
+
+        const resolvedCat = category || { id: "cat-default", name: "Bebidas" };
+
+        // Verifica duplicidade por código de barras ou código interno
+        const duplicateByBarcode = barcode
+          ? existingProducts.find((p) => p.barcode && p.barcode.trim() === barcode.trim())
+          : null;
+        const duplicateByCode = internalCode
+          ? existingProducts.find((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())
+          : null;
+
+        const existingDup = duplicateByBarcode || duplicateByCode;
+
+        if (existingDup) {
+          if (duplicateMode === "IGNORE") {
+            ignoredCount++;
+            continue;
+          }
+
+          if (duplicateMode === "UPDATE") {
+            const updatedDoc: Partial<Product> = {
+              name,
+              brand,
+              unit,
+              cost_price: costPrice > 0 ? costPrice : existingDup.cost_price,
+              sale_price: salePrice,
+              estimated_margin_percent: calculateGrossMarginPercent(
+                costPrice > 0 ? costPrice : existingDup.cost_price,
+                salePrice
+              ),
+              min_stock: minStock,
+              category_id: resolvedCat.id,
+              category_name: resolvedCat.name,
+              updated_at: nowIso,
+            };
+
+            if (item.stock_quantity !== undefined && Number(item.stock_quantity) >= 0) {
+              const newStk = Math.floor(Number(item.stock_quantity));
+              if (newStk > existingDup.stock_quantity) {
+                const diff = newStk - existingDup.stock_quantity;
+                newStockMovements.push({
+                  id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+                  organization_id: organizationId,
+                  product_id: existingDup.id,
+                  product_name: name,
+                  product_code: existingDup.internal_code,
+                  category_name: resolvedCat.name,
+                  type: "ENTRY",
+                  quantity: diff,
+                  previous_stock: existingDup.stock_quantity,
+                  new_stock: newStk,
+                  unit_cost: costPrice,
+                  total_cost: roundCurrency(costPrice * diff),
+                  reason: "Ajuste/Carga de estoque via importação em massa (Atualização)",
+                  user_id: resolvedActor.id,
+                  user_name: resolvedActor.name,
+                  created_at: nowIso,
+                });
+              }
+              updatedDoc.stock_quantity = newStk;
+              existingDup.stock_quantity = newStk;
+            }
+
+            await products.updateOne(
+              { id: existingDup.id, organization_id: organizationId },
+              { $set: updatedDoc }
+            );
+            Object.assign(existingDup, updatedDoc);
+            updatedCount++;
+            continue;
+          }
+
+          if (duplicateMode === "CREATE_NEW_CODE") {
+            seqOffset++;
+            internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+            while (existingProducts.some((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())) {
+              seqOffset++;
+              internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+            }
+          }
+        }
+
+        if (!internalCode) {
+          seqOffset++;
+          internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+          while (existingProducts.some((p) => p.internal_code.toUpperCase() === internalCode!.toUpperCase())) {
+            seqOffset++;
+            internalCode = `BEB-${String(seqOffset).padStart(4, "0")}`;
+          }
+        }
+
+        const newProd: Product = {
+          id: `prd-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+          organization_id: organizationId,
+          name,
+          internal_code: internalCode,
+          barcode: duplicateByBarcode ? null : barcode,
+          category_id: resolvedCat.id,
+          category_name: resolvedCat.name,
+          brand,
+          unit,
+          cost_price: costPrice,
+          sale_price: salePrice,
+          estimated_margin_percent: calculateGrossMarginPercent(costPrice, salePrice),
+          stock_quantity: initialStock,
+          min_stock: minStock,
+          supplier_id: null,
+          supplier_name: sanitizeInput(item.supplier_name as string) || null,
+          active: true,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+
+        await products.insertOne(newProd);
+        existingProducts.push(newProd);
+        createdIds.push(newProd.id);
+        createdCount++;
+
+        if (initialStock > 0) {
+          newStockMovements.push({
+            id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+            organization_id: organizationId,
+            product_id: newProd.id,
+            product_name: newProd.name,
+            product_code: newProd.internal_code,
+            category_name: newProd.category_name,
+            type: "ENTRY",
+            quantity: initialStock,
+            previous_stock: 0,
+            new_stock: initialStock,
+            unit_cost: costPrice,
+            total_cost: roundCurrency(costPrice * initialStock),
+            reason: "Saldo inicial via cadastro em massa",
+            user_id: resolvedActor.id,
+            user_name: resolvedActor.name,
+            created_at: nowIso,
+          });
+        }
+      }
+
+      if (newStockMovements.length > 0) {
+        await stockMovements.insertMany(newStockMovements);
+      }
+
+      const batchResult: BatchImportResult = {
+        total_processed: rawProducts.length,
+        created_count: createdCount,
+        updated_count: updatedCount,
+        ignored_count: ignoredCount,
+        errors,
+        created_ids: createdIds,
+      };
+
+      return NextResponse.json({
+        success: true,
+        result: batchResult,
+        data: batchResult,
+        created_count: createdCount,
+        updated_count: updatedCount,
+        ignored_count: ignoredCount,
+        errors,
+        created_ids: createdIds,
+      });
     }
 
     if (action === "update_product") {
@@ -475,13 +728,9 @@ export async function POST(req: NextRequest) {
     // 3. VENDA NO PDV COM IDEMPOTÊNCIA E BAIXA ATÔMICA (create_sale)
     // ========================================================================
     if (action === "create_sale") {
-      const idempotencyKey = sanitizeInput(body.idempotency_key as string);
-      if (!isSafeIdentifier(idempotencyKey, 120)) {
-        return NextResponse.json(
-          { success: false, error: "Chave de idempotência (idempotency_key) inválida ou ausente." },
-          { status: 400 }
-        );
-      }
+      const idempotencyKey =
+        sanitizeInput((opData.idempotency_key as string) || (body.idempotency_key as string)) ||
+        `idem-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
 
       // 3.1. Idempotência no MongoDB: se já existe venda com esta chave neste tenant, retorna a venda existente sem duplicar!
       const existingSale = await sales.findOne(
@@ -493,11 +742,21 @@ export async function POST(req: NextRequest) {
           success: true,
           idempotent: true,
           sale: existingSale,
+          data: existingSale,
           message: "Venda já processada anteriormente (Idempotência garantida).",
         });
       }
 
-      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const isQuickSale =
+        opData.is_quick_sale === true ||
+        opData.origin === "QUICK_SALE" ||
+        body.is_quick_sale === true ||
+        body.origin === "QUICK_SALE";
+      const rawItems = Array.isArray(opData.items)
+        ? opData.items
+        : Array.isArray(body.items)
+        ? body.items
+        : [];
       if (rawItems.length === 0) {
         return NextResponse.json(
           { success: false, error: "A venda deve conter pelo menos 1 item." },
@@ -505,25 +764,73 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const aggregated = new Map<string, number>();
-      for (const raw of rawItems) {
-        const itemObj = raw as { product_id?: string; quantity?: number };
-        const pId = typeof itemObj.product_id === "string" ? itemObj.product_id.trim() : "";
-        const qty = Math.floor(Number(itemObj.quantity));
-        if (!isSafeIdentifier(pId) || !Number.isFinite(qty) || qty <= 0) {
+      // Separa itens com controle de estoque e itens rápidos/avulsos sem movimentação de estoque
+      const stockItemsToAggregate = new Map<string, number>();
+      const customItems: SaleItem[] = [];
+
+      for (let i = 0; i < rawItems.length; i++) {
+        const raw = rawItems[i] as Record<string, unknown>;
+        const qty = Math.floor(Number(raw.quantity));
+        if (!Number.isFinite(qty) || qty <= 0) {
           return NextResponse.json(
-            { success: false, error: "Item de venda inválido ou quantidade menor/igual a zero." },
+            { success: false, error: "Item de venda com quantidade inválida (deve ser maior que zero)." },
             { status: 400 }
           );
         }
-        aggregated.set(pId, (aggregated.get(pId) || 0) + qty);
+
+        const isItemStockManaged =
+          !isQuickSale &&
+          raw.stock_managed !== false &&
+          !raw.is_custom_item &&
+          typeof raw.product_id === "string" &&
+          isSafeIdentifier(raw.product_id.trim());
+
+        if (isItemStockManaged) {
+          const pId = (raw.product_id as string).trim();
+          stockItemsToAggregate.set(pId, (stockItemsToAggregate.get(pId) || 0) + qty);
+        } else {
+          // Venda rápida / Item avulso livre sem controle de estoque
+          const itemName =
+            sanitizeInput(raw.product_name as string) ||
+            sanitizeInput(raw.name as string) ||
+            "Item Avulso";
+          const rawPrice = Number(raw.unit_price) || Number(raw.sale_price) || 0;
+          const unitPrice = roundCurrency(rawPrice);
+          if (unitPrice <= 0) {
+            return NextResponse.json(
+              { success: false, error: `Preço de venda inválido para o item "${itemName}". Deve ser maior que zero.` },
+              { status: 400 }
+            );
+          }
+          const rawCost = Number(raw.unit_cost) || Number(raw.cost_price) || 0;
+          const unitCost = roundCurrency(rawCost >= 0 ? rawCost : 0);
+          const itemSubCents = toCents(unitPrice) * qty;
+
+          customItems.push({
+            product_id:
+              typeof raw.product_id === "string" && isSafeIdentifier(raw.product_id.trim())
+                ? raw.product_id.trim()
+                : `quick-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+            product_name: itemName,
+            internal_code: sanitizeInput(raw.internal_code as string) || "AVULSO",
+            barcode: sanitizeInput(raw.barcode as string) || null,
+            category_name: sanitizeInput(raw.category_name as string) || "Avulso / Rápido",
+            unit: sanitizeInput(raw.unit as string) || "UN",
+            quantity: qty,
+            unit_cost: unitCost,
+            unit_price: unitPrice,
+            subtotal: fromCents(itemSubCents),
+            stock_managed: false,
+            is_custom_item: true,
+          });
+        }
       }
 
-      // 3.2. Carrega produtos do banco (NUNCA confia em preço enviado pelo frontend!)
-      const productIds = Array.from(aggregated.keys());
-      const dbProducts = await products
-        .find({ organization_id: organizationId, id: { $in: productIds } })
-        .toArray();
+      // Carrega produtos do banco apenas para itens com estoque gerenciado
+      const productIds = Array.from(stockItemsToAggregate.keys());
+      const dbProducts = productIds.length > 0
+        ? await products.find({ organization_id: organizationId, id: { $in: productIds } }).toArray()
+        : [];
 
       if (dbProducts.length !== productIds.length) {
         return NextResponse.json(
@@ -537,6 +844,7 @@ export async function POST(req: NextRequest) {
       let totalCostCents = 0;
       let totalItemsCount = 0;
 
+      // Adiciona itens gerenciados por estoque validados
       for (const prod of dbProducts) {
         if (!prod.active) {
           return NextResponse.json(
@@ -544,7 +852,7 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
-        const qty = aggregated.get(prod.id) || 0;
+        const qty = stockItemsToAggregate.get(prod.id) || 0;
         if (!org.allow_negative_stock && prod.stock_quantity < qty) {
           return NextResponse.json(
             {
@@ -573,7 +881,20 @@ export async function POST(req: NextRequest) {
           unit_cost: prod.cost_price,
           unit_price: prod.sale_price,
           subtotal: fromCents(itemSubCents),
+          stock_managed: true,
+          is_custom_item: false,
         });
+      }
+
+      // Adiciona itens avulsos (venda rápida sem movimentação de estoque)
+      for (const cItem of customItems) {
+        const itemSubCents = toCents(cItem.unit_price) * cItem.quantity;
+        const itemCostCents = toCents(cItem.unit_cost) * cItem.quantity;
+        subtotalCents += itemSubCents;
+        totalCostCents += itemCostCents;
+        totalItemsCount += cItem.quantity;
+
+        saleItems.push(cItem);
       }
 
       // 3.3. Validação de descontos e permissões no servidor
@@ -737,10 +1058,11 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 3.5. Baixa atômica condicional de estoque no MongoDB com rollback automático se houver concorrência!
+      // 3.5. Baixa atômica condicional de estoque no MongoDB APENAS para itens com controle de estoque
+      const stockManagedItems = saleItems.filter((it) => it.stock_managed !== false);
       const deductedItems: Array<{ product_id: string; quantity: number; prevStock: number; newStock: number }> = [];
 
-      for (const item of saleItems) {
+      for (const item of stockManagedItems) {
         const filter: Record<string, unknown> = {
           id: item.product_id,
           organization_id: organizationId,
@@ -801,6 +1123,8 @@ export async function POST(req: NextRequest) {
         sale_number: saleNumber,
         idempotency_key: idempotencyKey,
         organization_id: organizationId,
+        origin: isQuickSale ? "QUICK_SALE" : ((body.origin as "PDV_WEB" | "POS_EXTERNAL" | "QUICK_SALE") || "PDV_WEB"),
+        is_quick_sale: isQuickSale,
         cash_session_id: openSession?.id || null,
         items: saleItems,
         total_items_count: totalItemsCount,
@@ -850,9 +1174,9 @@ export async function POST(req: NextRequest) {
         throw err;
       }
 
-      // 3.6. Registra movimentações auditáveis de estoque para cada item
+      // 3.6. Registra movimentações auditáveis de estoque apenas para os itens que movimentam estoque
       const movDocs: StockMovement[] = deductedItems.map((ded, i) => {
-        const sItem = saleItems[i];
+        const sItem = stockManagedItems[i];
         return {
           id: `mov-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
           organization_id: organizationId,
@@ -955,6 +1279,7 @@ export async function POST(req: NextRequest) {
         success: true,
         idempotent: false,
         sale: newSale,
+        data: newSale,
       });
     }
 
@@ -972,8 +1297,9 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const saleId = typeof body.saleId === "string" ? body.saleId.trim() : "";
-      const reason = sanitizeInput(body.reason as string);
+      const rawSaleId = opData.saleId || opData.sale_id || body.saleId || body.sale_id;
+      const saleId = typeof rawSaleId === "string" ? rawSaleId.trim() : "";
+      const reason = sanitizeInput((opData.reason as string) || (body.reason as string));
 
       if (!isSafeIdentifier(saleId) || !reason || reason.length < 3) {
         return NextResponse.json(
@@ -1012,44 +1338,52 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Estorna o estoque de cada item e cria movimentação CANCELLATION_RETURN
+      // Estorna o estoque de cada item (EXCETO se a venda for Venda Rápida ou o item tiver stock_managed: false)
       const returnMovs: StockMovement[] = [];
-      for (let i = 0; i < targetSale.items.length; i++) {
-        const item = targetSale.items[i];
-        const prodBefore = await products.findOneAndUpdate(
-          { id: item.product_id, organization_id: organizationId },
-          {
-            $inc: { stock_quantity: item.quantity },
-            $set: { updated_at: nowIso },
-          },
-          { returnDocument: "before" }
-        );
+      const isSaleQuick = targetSale.is_quick_sale || targetSale.origin === "QUICK_SALE";
 
-        if (prodBefore) {
-          returnMovs.push({
-            id: `mov-ret-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
-            organization_id: organizationId,
-            product_id: item.product_id,
-            product_name: item.product_name,
-            product_code: item.internal_code,
-            category_name: item.category_name,
-            type: "CANCELLATION_RETURN",
-            quantity: item.quantity,
-            previous_stock: prodBefore.stock_quantity,
-            new_stock: prodBefore.stock_quantity + item.quantity,
-            unit_cost: item.unit_cost,
-            total_cost: roundCurrency(item.unit_cost * item.quantity),
-            sale_id: targetSale.id,
-            reason: `Estorno por cancelamento da venda ${targetSale.sale_number}: ${reason}`,
-            user_id: resolvedActor.id,
-            user_name: resolvedActor.name,
-            created_at: nowIso,
-          });
+      if (!isSaleQuick) {
+        for (let i = 0; i < targetSale.items.length; i++) {
+          const item = targetSale.items[i];
+          if (item.stock_managed === false) {
+            continue; // Pula itens sem controle de estoque
+          }
+
+          const prodBefore = await products.findOneAndUpdate(
+            { id: item.product_id, organization_id: organizationId },
+            {
+              $inc: { stock_quantity: item.quantity },
+              $set: { updated_at: nowIso },
+            },
+            { returnDocument: "before" }
+          );
+
+          if (prodBefore) {
+            returnMovs.push({
+              id: `mov-ret-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+              organization_id: organizationId,
+              product_id: item.product_id,
+              product_name: item.product_name,
+              product_code: item.internal_code,
+              category_name: item.category_name,
+              type: "CANCELLATION_RETURN",
+              quantity: item.quantity,
+              previous_stock: prodBefore.stock_quantity,
+              new_stock: prodBefore.stock_quantity + item.quantity,
+              unit_cost: item.unit_cost,
+              total_cost: roundCurrency(item.unit_cost * item.quantity),
+              sale_id: targetSale.id,
+              reason: `Estorno por cancelamento da venda ${targetSale.sale_number}: ${reason}`,
+              user_id: resolvedActor.id,
+              user_name: resolvedActor.name,
+              created_at: nowIso,
+            });
+          }
         }
-      }
 
-      if (returnMovs.length > 0) {
-        await stockMovements.insertMany(returnMovs);
+        if (returnMovs.length > 0) {
+          await stockMovements.insertMany(returnMovs);
+        }
       }
 
       // Estorna do caixa aberto se houve pagamento em espécie
@@ -1120,6 +1454,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         sale: targetSale,
+        data: targetSale,
       });
     }
 
@@ -1138,7 +1473,12 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const openingBalance = roundCurrency(body.opening_balance as number);
+      const rawBalance =
+        opData.opening_balance ??
+        opData.initial_balance ??
+        body.opening_balance ??
+        body.initial_balance;
+      const openingBalance = roundCurrency(Number(rawBalance) || 0);
       if (openingBalance < 0) {
         return NextResponse.json(
           { success: false, error: "O valor inicial não pode ser negativo." },
@@ -1182,7 +1522,7 @@ export async function POST(req: NextRequest) {
       };
 
       await cashSessions.insertOne(session);
-      return NextResponse.json({ success: true, session });
+      return NextResponse.json({ success: true, session, data: session });
     }
 
     if (action === "record_cash_movement") {

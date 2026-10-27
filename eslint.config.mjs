@@ -9,6 +9,11 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "dist-electron/**",
+    "embedded-bin/**",
+    "scratch/**",
+    "electron/**",
+    "scripts/**",
     "next-env.d.ts",
   ]),
 ]);

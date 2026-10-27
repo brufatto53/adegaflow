@@ -26,8 +26,10 @@ import {
   AlertCircle,
   CheckCircle2,
   FolderPlus,
+  FileSpreadsheet,
 } from "lucide-react";
 import { Product, ProductUnit } from "@/types/database";
+import { ProductBatchModal } from "@/components/products/product-batch-modal";
 
 const UNITS: Array<{ value: ProductUnit; label: string }> = [
   { value: "UN", label: "UN (Unidade)" },
@@ -65,6 +67,7 @@ export default function ProdutosPage() {
 
   // Modal de Produto (Criar / Editar)
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
 
   const [name, setName] = useState("");
@@ -238,13 +241,21 @@ export default function ProdutosPage() {
           <div className="flex items-center gap-2">
             <Button
               size="sm"
+              variant="outline"
+              onClick={() => setIsBatchModalOpen(true)}
+              className="border-amber-500/40 text-amber-300 hover:bg-amber-500/10 shadow-sm"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-amber-400 mr-1.5" /> Cadastrar em Massa
+            </Button>
+            <Button
+              size="sm"
               variant="secondary"
               onClick={() => setIsCatModalOpen(true)}
             >
-              <FolderPlus className="h-3.5 w-3.5" /> Nova Categoria
+              <FolderPlus className="h-3.5 w-3.5 mr-1.5" /> Nova Categoria
             </Button>
             <Button size="sm" onClick={openCreateModal}>
-              <Plus className="h-4 w-4" /> Cadastrar Produto
+              <Plus className="h-4 w-4 mr-1.5" /> Cadastrar Produto
             </Button>
           </div>
         }
@@ -704,6 +715,15 @@ export default function ProdutosPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Modal de Cadastro em Massa (Planilha CSV + Grid Rápido USB) */}
+      <ProductBatchModal
+        isOpen={isBatchModalOpen}
+        onClose={() => setIsBatchModalOpen(false)}
+        onSuccess={(msg) => {
+          setFeedback({ type: "success", text: msg });
+        }}
+      />
     </>
   );
 }

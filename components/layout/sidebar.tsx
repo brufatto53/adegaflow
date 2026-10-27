@@ -21,6 +21,7 @@ import {
   X,
   AlertTriangle,
   Radio,
+  Smartphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTenant } from "@/components/tenant/tenant-provider";
@@ -32,6 +33,7 @@ const navigation = [
   { name: "Integração Caixa", href: "/integracao-caixa", icon: Cable },
   { name: "Produtos", href: "/produtos", icon: Package },
   { name: "Estoque", href: "/estoque", icon: Boxes, showStockAlert: true },
+  { name: "Estoque Remoto", href: "/estoque-remoto", icon: Smartphone },
   { name: "Movimentações", href: "/movimentacoes", icon: ArrowLeftRight },
   { name: "Vendas", href: "/vendas", icon: Receipt },
   { name: "Financeiro", href: "/financeiro", icon: DollarSign },

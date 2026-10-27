@@ -190,6 +190,8 @@ export interface SaleItem {
   unit_cost: number;
   unit_price: number;
   subtotal: number;
+  stock_managed?: boolean; // false para Venda Rápida sem movimentação de estoque
+  is_custom_item?: boolean; // true para itens avulsos livres (gelo, dose, serviços)
 }
 
 export interface SalePayment {
@@ -204,7 +206,8 @@ export interface Sale {
   sale_number: string;
   idempotency_key: string;
   external_sale_id?: string | null;
-  origin?: "PDV_WEB" | "POS_EXTERNAL";
+  origin?: "PDV_WEB" | "POS_EXTERNAL" | "QUICK_SALE";
+  is_quick_sale?: boolean; // Flag explícita para vendas rápidas sem estoque
   organization_id: string;
   cash_session_id?: string | null;
   items: SaleItem[];
@@ -377,3 +380,33 @@ export function getDefaultPermissionsForRole(role: UserRole): UserPermissions {
     can_manage_users: false,
   };
 }
+
+// ==========================================
+// CADASTRO EM MASSA (PLANILHA & GRID RÁPIDO)
+// ==========================================
+
+export type BatchDuplicateMode = "IGNORE" | "UPDATE" | "CREATE_NEW_CODE";
+
+export interface BatchProductInput {
+  name: string;
+  internal_code?: string;
+  barcode?: string;
+  category_name?: string;
+  brand?: string;
+  unit?: ProductUnit;
+  cost_price?: number;
+  sale_price: number;
+  stock_quantity?: number;
+  min_stock?: number;
+  supplier_name?: string;
+}
+
+export interface BatchImportResult {
+  total_processed: number;
+  created_count: number;
+  updated_count: number;
+  ignored_count: number;
+  errors: Array<{ line: number; message: string; data?: Partial<BatchProductInput> }>;
+  created_ids: string[];
+}
+
