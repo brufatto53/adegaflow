@@ -111,3 +111,10 @@ export function getClientIp(headers: Headers): string {
   }
   return headers.get("x-real-ip") || "127.0.0.1";
 }
+
+/**
+ * Gera um token criptograficamente seguro e aleatório (ex: para emparelhamento efêmero de QR code e sessões remotas)
+ */
+export function generateSecureToken(bytes = 32): string {
+  return crypto.randomBytes(bytes).toString("hex");
+}

@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { useTenant } from "@/components/tenant/tenant-provider";
 import { formatCurrencyBRL } from "@/lib/utils";
 import { DesktopNetworkModal } from "@/components/desktop/desktop-network-modal";
+import { DeviceConnectModal } from "@/components/mobile/device-connect-modal";
 
 interface HeaderProps {
   title?: string;
@@ -41,6 +42,7 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
   } = useTenant();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isDesktopModalOpen, setIsDesktopModalOpen] = useState(false);
+  const [isMobileConnectModalOpen, setIsMobileConnectModalOpen] = useState(false);
   const isDesktopApp = useSyncExternalStore(
     () => () => {},
     () => typeof window !== "undefined" && Boolean((window as unknown as { adegaFlowDesktop?: unknown }).adegaFlowDesktop),
@@ -134,6 +136,17 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
           <Smartphone className="h-3.5 w-3.5 text-amber-400" />
           <span>Estoque Remoto</span>
         </Link>
+
+        {/* Botão Conectar Celular / QR Code */}
+        <button
+          type="button"
+          onClick={() => setIsMobileConnectModalOpen(true)}
+          className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-xs font-medium transition-colors"
+          title="Conectar smartphone via QR Code para acesso remoto ao estoque e financeiro"
+        >
+          <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+          <span>Conectar Celular</span>
+        </button>
 
         {/* Sincronização em Tempo Real Badge */}
         <Link
@@ -239,6 +252,11 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
           onClose={() => setIsDesktopModalOpen(false)}
         />
       )}
+
+      <DeviceConnectModal
+        isOpen={isMobileConnectModalOpen}
+        onClose={() => setIsMobileConnectModalOpen(false)}
+      />
     </header>
   );
 }

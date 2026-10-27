@@ -11,6 +11,8 @@ import {
   Expense,
   AuditLog,
   PosSyncLog,
+  DevicePairingToken,
+  DeviceSession,
 } from "@/types/database";
 
 declare global {
@@ -97,6 +99,8 @@ export async function getMongoCollections(): Promise<{
   expenses: Collection<Expense>;
   auditLogs: Collection<AuditLog>;
   posSyncLogs: Collection<PosSyncLog>;
+  devicePairingTokens: Collection<DevicePairingToken>;
+  deviceSessions: Collection<DeviceSession>;
 }> {
   const db = await getMongoDb();
   return {
@@ -112,6 +116,8 @@ export async function getMongoCollections(): Promise<{
     expenses: db.collection<Expense>("expenses"),
     auditLogs: db.collection<AuditLog>("audit_logs"),
     posSyncLogs: db.collection<PosSyncLog>("pos_sync_logs"),
+    devicePairingTokens: db.collection<DevicePairingToken>("device_pairing_tokens"),
+    deviceSessions: db.collection<DeviceSession>("device_sessions"),
   };
 }
 
@@ -162,5 +168,13 @@ export async function ensureMongoIndexes(db: Db): Promise<void> {
     db.collection("pos_sync_logs").createIndex({ id: 1, organization_id: 1 }, { unique: true }),
     db.collection("pos_sync_logs").createIndex({ organization_id: 1, created_at: -1 }),
     db.collection("pos_sync_logs").createIndex({ organization_id: 1, external_sale_id: 1 }),
+
+    db.collection("device_pairing_tokens").createIndex({ token: 1 }, { unique: true }),
+    db.collection("device_pairing_tokens").createIndex({ organization_id: 1, created_at: -1 }),
+    db.collection("device_pairing_tokens").createIndex({ expires_at: 1 }),
+
+    db.collection("device_sessions").createIndex({ session_token: 1 }, { unique: true }),
+    db.collection("device_sessions").createIndex({ organization_id: 1, status: 1 }),
+    db.collection("device_sessions").createIndex({ user_id: 1 }),
   ]);
 }

@@ -57,6 +57,7 @@ export interface Organization {
   pos_last_sync_at?: string | null;
   pos_last_sync_status?: PosSyncStatus | null;
   pos_last_sync_error?: string | null;
+  public_app_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -323,7 +324,9 @@ export type AuditActionType =
   | "USER_CREATED"
   | "EXPENSE_PAID"
   | "SETTINGS_UPDATE"
-  | "POS_EXTERNAL_SYNC";
+  | "POS_EXTERNAL_SYNC"
+  | "DEVICE_CONNECTED"
+  | "DEVICE_REVOKED";
 
 export interface AuditLog {
   id: string;
@@ -336,7 +339,8 @@ export interface AuditLog {
     | "CASH_REGISTER"
     | "USER"
     | "EXPENSE"
-    | "ORGANIZATION";
+    | "ORGANIZATION"
+    | "DEVICE_SESSION";
   entity_id: string;
   description: string;
   details?: Record<string, unknown>;
@@ -408,5 +412,38 @@ export interface BatchImportResult {
   ignored_count: number;
   errors: Array<{ line: number; message: string; data?: Partial<BatchProductInput> }>;
   created_ids: string[];
+}
+
+// ==========================================
+// ACESSO REMOTO POR QR CODE & SESSÕES MÓVEIS
+// ==========================================
+
+export interface DevicePairingToken {
+  id: string;
+  token: string;
+  organization_id: string;
+  user_id: string;
+  user_name: string;
+  created_at: string;
+  expires_at: string; // 5 minutos de validade estrita
+  used: boolean;
+  used_at?: string | null;
+  device_name?: string | null;
+}
+
+export interface DeviceSession {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  user_name: string;
+  device_name: string;
+  user_agent: string;
+  ip_address: string;
+  session_token: string;
+  status: "ACTIVE" | "REVOKED";
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  revoked_at?: string | null;
 }
 
